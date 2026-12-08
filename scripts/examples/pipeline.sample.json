@@ -1,0 +1,95 @@
+{
+  "name": "mart_revenue_hourly",
+  "owner": "data-platform",
+  "description": "Hourly revenue mart built from order status events, read by the finance dashboard and the daily forecast job.",
+  "sources": [
+    {
+      "name": "orders_v3",
+      "type": "cdc",
+      "owner": "checkout-team",
+      "contract": {
+        "version": "3",
+        "compatibility": "backward",
+        "required_fields": ["order_id", "status_seq", "status", "amount_minor", "currency", "updated_at"],
+        "breaking_change_notice_days": 14
+      }
+    },
+    {
+      "name": "customers_v2",
+      "type": "db_snapshot",
+      "owner": "accounts-team",
+      "contract": {
+        "version": "2",
+        "compatibility": "backward",
+        "required_fields": ["customer_id", "country"],
+        "breaking_change_notice_days": 14
+      }
+    }
+  ],
+  "ingestion": {
+    "mode": "incremental",
+    "watermark_column": "updated_at",
+    "lookback_days": 3
+  },
+  "idempotency": {
+    "key": ["order_id", "status_seq"],
+    "strategy": "merge"
+  },
+  "partitioning": {
+    "column": "event_date",
+    "granularity": "day",
+    "pruning_filter": "event_date >= current_date - 1"
+  },
+  "backfill": {
+    "start": "2025-01-01",
+    "end": "2026-12-07",
+    "batch_days": 7,
+    "max_parallel": 4,
+    "est_tb_scanned": 2.1,
+    "price_per_tb_usd": 5
+  },
+  "orchestration": {
+    "tool": "airflow",
+    "schedule_minutes": 60,
+    "tasks": [
+      {"id": "extract_orders", "depends_on": [], "retries": 3, "timeout_minutes": 20},
+      {"id": "extract_customers", "depends_on": [], "retries": 2, "timeout_minutes": 30},
+      {"id": "merge_orders", "depends_on": ["extract_orders"], "retries": 3, "timeout_minutes": 30},
+      {"id": "build_revenue", "depends_on": ["merge_orders", "extract_customers"], "retries": 1, "timeout_minutes": 40},
+      {"id": "quality_gate", "depends_on": ["build_revenue"], "retries": 0, "timeout_minutes": 15},
+      {"id": "publish", "depends_on": ["quality_gate"], "retries": 0, "timeout_minutes": 10}
+    ]
+  },
+  "freshness_sla": {
+    "target_minutes": 90,
+    "percent_of_hours": 99,
+    "measured_by": "now() - max(loaded_at) on mart_revenue"
+  },
+  "alerts": [
+    {"name": "revenue_stale", "kind": "freshness", "threshold": "above 120 minutes", "channel": "data-oncall"},
+    {"name": "revenue_rows_low", "kind": "volume", "threshold": "below 0.7 times the 28-day same-weekday median", "channel": "data-oncall"},
+    {"name": "run_failed", "kind": "failure", "threshold": "any run not finished in 60 minutes", "channel": "data-oncall"}
+  ],
+  "outputs": [
+    {"table": "mart_revenue", "grain": "one row per calendar day per currency", "consumers": ["finance-dashboard", "forecast-job"]}
+  ],
+  "quality": {
+    "checks": ["not_null:order_id", "unique:order_id,status_seq", "accepted:currency", "range:amount_minor>=0"],
+    "quarantine_table": "orders_quarantine",
+    "max_fail_pct": 0.5
+  },
+  "cost": {
+    "tb_scanned_per_run": 0.04,
+    "price_per_tb_usd": 5,
+    "runs_per_month": 720
+  },
+  "lineage": {
+    "upstream": ["orders_v3", "stg_orders", "fct_orders", "customers_v2", "dim_customers"],
+    "downstream": ["finance-dashboard", "forecast-job"]
+  },
+  "retention": {
+    "raw_days": 90,
+    "staging_days": 30,
+    "marts_days": 1095
+  }
+}

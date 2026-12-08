@@ -1,0 +1,47 @@
+{
+  "name": "Revenue Sync",
+  "owner": "",
+  "sources": [
+    {
+      "name": "orders",
+      "type": "ftp_dump",
+      "contract": {"compatibility": "none"}
+    }
+  ],
+  "ingestion": {
+    "mode": "incremental"
+  },
+  "idempotency": {
+    "key": [],
+    "strategy": "append"
+  },
+  "partitioning": {
+    "column": "loaded_at",
+    "granularity": "week"
+  },
+  "backfill": {
+    "start": "2026-12-07",
+    "end": "2025-01-01",
+    "batch_days": 0,
+    "max_parallel": 500
+  },
+  "orchestration": {
+    "tool": "cron",
+    "schedule_minutes": 240,
+    "tasks": [
+      {"id": "load", "depends_on": ["transform"], "retries": 99, "timeout_minutes": 0},
+      {"id": "transform", "depends_on": ["load", "publish"]},
+      {"id": "publish", "depends_on": ["extract"]}
+    ]
+  },
+  "freshness_sla": {
+    "target_minutes": 30
+  },
+  "alerts": [
+    {"name": "job_failed", "kind": "failure"}
+  ],
+  "cost": {
+    "tb_scanned_per_run": 3.5
+  },
+  "connection": "postgres://revenue:Sup3rSecret@db.internal:5432/prod"
+}
